@@ -71,8 +71,8 @@ the files are so small.
 **`dist/` is the shipped product, not build output that happens to be checked in.** A CDN serves those
 exact bytes out of the git tag, so whatever is in there is what every site running Consentio gets.
 
-**Only the release workflow writes it.** A pull request must never contain a `dist/` change, and CI fails
-any commit that touched `dist/` and was not the release. No `build:` or `site:` script can reach it.
+**Only the release workflow writes it.** A pull request must never contain a `dist/` change of your own, and
+CI fails any commit that touched `dist/` and was not the release. No `build:` or `site:` script can reach it.
 
 **`dist/` is expected to differ from what your source builds**, and that is not a fault. It is only
 rewritten by a release, so between one release and the next a dependency bump moves the bundle and leaves
@@ -115,6 +115,22 @@ touch the cookie, update the fixture in the same change.
 **Open an issue first for anything large.** A change to the cookie, to the consent categories or to a
 template costs more than it looks like from here — a template is imported by hand into every container that
 uses it, so a change only reaches those people when each of them re-imports it.
+
+## 🚀 Releasing
+
+For the maintainer. Nothing is published until the last step, and that step cannot be undone.
+
+1. On a branch named `release/<version>`: rename `## [Unreleased]` in `CHANGELOG.md` to the version, open a
+   fresh empty one above it, set the same version in `package.json`, and push. Neither workflow accepts another
+   name.
+2. Run the **Release** workflow on that branch. It tests, builds `dist/` and commits it there.
+3. Open the pull request. If the branch changes after this, run the workflow again: `Gate` stays red until
+   `dist/` matches.
+4. Merge it with a **merge commit**. A squash or a rebase rewrites the release commit, and CI then reads its
+   `dist/` as written by hand. The **Publish** workflow tags the merge and creates the release.
+
+**If the pull request was already open when the workflow ran**, its checks may wait for *Approve workflows to
+run*.
 
 ## 📄 Licence
 

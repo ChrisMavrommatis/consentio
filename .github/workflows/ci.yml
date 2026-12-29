@@ -1,8 +1,9 @@
 name: CI
 
 on:
-  push:
   pull_request:
+  push:
+    branches: [main]
 
 permissions:
   contents: read
@@ -45,3 +46,77 @@ jobs:
           HEAD_SHA: ${{ github.sha }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: .github/scripts/dist-guard.sh
+
+  # Merging a version that has no tag publishes it, so its dist/ has to be right before the merge.
+  release:
+    name: a new version carries its dist/
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: version
+        run: .github/scripts/release-pending.sh
+
+      # A fork can name its branch anything, so the repository is checked too.
+      - name: a new version comes from its own release branch
+        if: >-
+          steps.version.outputs.pending == 'true' && github.event_name == 'pull_request' &&
+          (github.event.pull_request.head.repo.full_name != github.repository ||
+          github.head_ref != format('release/{0}', steps.version.outputs.version))
+        env:
+          VERSION: ${{ steps.version.outputs.version }}
+        run: |
+          echo "package.json says $VERSION, which has no tag. Merging it would publish it."
+          echo "Only release/$VERSION in this repository may do that."
+          exit 1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        if: steps.version.outputs.pending == 'true'
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: dist/ is what this source builds
+        if: steps.version.outputs.pending == 'true'
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          npm run build:i18n
+          npm run build:gtm
+          npm run build:js
+          .github/scripts/dist-matches.sh
+
+  site:
+    name: build the site
+    # Ruby 3.4.7 has no prebuilt binary for 26.04.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - uses: ruby/setup-ruby@651ff0d62c5c79bed6d53ec518387aae20e72c1a # v1.329.0
+        with:
+          ruby-version-file: website/.ruby-version
+          bundler-cache: true
+          working-directory: website
+
+      - run: npm ci --ignore-scripts
+      - run: npm run build:site
+
+  # The one check `main` requires, matched by this name.
+  gate:
+    name: Gate
+    if: ${{ always() }}
+    needs: [check, dist, release, site]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: every job passed
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: .github/scripts/gate.sh "$NEEDS"

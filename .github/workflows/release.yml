@@ -1,14 +1,13 @@
 name: Release
 
 # Without this the Actions list shows the commit message, not which release a run was.
-run-name: Release v${{ inputs.version }}${{ inputs.dry_run && ' (dry run)' || '' }}
+run-name: Build v${{ inputs.version }} on ${{ github.ref_name }}
 
-# One dispatch does the whole thing, including making the tag. It cannot be a tag trigger:
-# jsDelivr serves the git tree at the tag, so dist/ has to be committed before the tag
-# exists.
+# The first half of a release: builds dist/ and commits it to the release branch. Nothing is
+# published here. Merging that branch into main is what publishes, in publish.yml.
 #
-# Before dispatching: rename `## [Unreleased]` in CHANGELOG.md to the version, open a
-# fresh empty Unreleased above it, bump package.json, and push both to main.
+# Before dispatching, on a branch named release/<version>: rename `## [Unreleased]` in CHANGELOG.md to the version,
+# open a fresh empty Unreleased above it, bump package.json, and push.
 
 on:
   workflow_dispatch:
@@ -17,29 +16,28 @@ on:
         description: 'Version to release, with no leading v - for example 0.1.0'
         required: true
         type: string
-      dry_run:
-        description: 'Run every check and stop. Nothing is committed, tagged or published.'
-        type: boolean
-        default: true
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  # Cheap checks, alone and first: a tag is permanent and there is no fixing one afterwards.
-  gate:
-    name: gate
+  # Cheap checks, alone and first.
+  ready:
+    name: ready
     runs-on: ubuntu-latest
     permissions:
       contents: read
     steps:
-      - name: The dispatch ref is main
-        if: github.ref_name != 'main'
+      - name: The branch is named after the version
+        if: github.ref != format('refs/heads/release/{0}', inputs.version)
+        env:
+          VERSION: ${{ inputs.version }}
         run: |
-          echo "Release from main. This dispatch was on ${{ github.ref_name }}."
+          echo "This ran on $GITHUB_REF_NAME. Pick release/$VERSION under 'Use workflow from'."
           exit 1
 
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: main
-          fetch-depth: 0
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -65,35 +63,27 @@ jobs:
           VERSION: ${{ inputs.version }}
         run: node scripts/changelog.mjs check "$VERSION"
 
-      # The remote too: a tag can be on origin and not in the runner's checkout.
-      - name: The version is not already tagged
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
-            echo "Tag $VERSION already exists here."
-            exit 1
-          fi
-          if git ls-remote --tags --exit-code origin "refs/tags/$VERSION" >/dev/null 2>&1; then
-            echo "Tag $VERSION already exists on origin."
-            exit 1
-          fi
-          echo "$VERSION is not tagged."
+      - id: version
+        run: .github/scripts/release-pending.sh
 
-  # Verify, then commit, tag and publish - in one job, so the dist/ that is committed is
-  # the exact one the tests ran against.
-  release:
-    name: release
-    needs: gate
+      - name: The version is not already tagged
+        if: steps.version.outputs.pending != 'true'
+        run: |
+          echo "That version is already tagged, and a tag is never moved."
+          exit 1
+
+  # Verify, then commit - in one job, so the dist/ that is committed is the exact one the
+  # tests ran against.
+  build:
+    name: build dist/
+    needs: ready
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: main
-          fetch-depth: 0
+          ref: ${{ github.ref_name }}
 
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
@@ -111,23 +101,10 @@ jobs:
       - run: npm test
       - run: npm run test:plain
 
-      - name: The release notes
-        env:
-          VERSION: ${{ inputs.version }}
-        run: |
-          set -euo pipefail
-          node scripts/changelog.mjs extract "$VERSION" > "$RUNNER_TEMP/notes.md"
-          echo "--- release body ---"
-          cat "$RUNNER_TEMP/notes.md"
-
-      - name: What a real run would commit
-        run: git status --porcelain -- dist/ CHANGELOG.md
-
-      # Nothing above this line is irreversible. Nothing below the commit is reversible.
       - name: Commit dist/ and the release date
-        if: ${{ !inputs.dry_run }}
         env:
           VERSION: ${{ inputs.version }}
+          BRANCH: ${{ github.ref_name }}
         run: |
           set -euo pipefail
           git config user.name 'github-actions[bot]'
@@ -135,53 +112,27 @@ jobs:
           node scripts/changelog.mjs date "$VERSION" "$(date -u +%F)"
           git add -- dist CHANGELOG.md
           if git diff --cached --quiet; then
-            echo "Nothing to commit; tagging the current main."
+            echo "Nothing to commit; the branch already carries this build."
           else
             # The subject shape matters: ci.yml's guard uses it to tell this commit from a
             # hand-written dist/.
             git commit -m "release $VERSION"
-            git push origin main
+            git push origin "HEAD:refs/heads/$BRANCH"
           fi
 
-      - name: Tag that commit
-        if: ${{ !inputs.dry_run }}
+      - name: What happens next
         env:
           VERSION: ${{ inputs.version }}
+          BRANCH: ${{ github.ref_name }}
+          COMPARE: ${{ github.server_url }}/${{ github.repository }}/compare/main...${{ github.ref_name }}
         run: |
           set -euo pipefail
-          git tag -a "$VERSION" -m "Consentio $VERSION"
-          git push origin "refs/tags/$VERSION"
-
-      # The web UI cannot make a bare tag, so a release may already exist for one made that way.
-      - name: Publish the release
-        if: ${{ !inputs.dry_run }}
-        env:
-          VERSION: ${{ inputs.version }}
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          # Webpack moves each /*! banner into a .LICENSE.txt and leaves a pointer to it
-          # behind, so a bundle downloaded without one points at a file that is not there.
-          files=(
-            dist/consentio.js dist/consentio.min.js
-            dist/consentio-loader.js dist/consentio-loader.min.js
-            dist/consentio.min.js.LICENSE.txt dist/consentio-loader.min.js.LICENSE.txt
-            dist/consentio-tag.tpl
-            dist/i18n/en.json dist/i18n/el.json
-            dist/i18n/en.js dist/i18n/el.js
-            dist/i18n/en.gtm.js dist/i18n/el.gtm.js
-          )
-          # The title carries the v and the tag never does: a template pins consentio@0.2.0,
-          # so a tag named v0.2.0 would 404 every container that imported one.
-          if gh release view "$VERSION" >/dev/null 2>&1; then
-            gh release edit "$VERSION" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
-            gh release upload "$VERSION" "${files[@]}" --clobber
-          else
-            gh release create "$VERSION" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}"
-          fi
-
-      - name: Dry run - what did not happen
-        if: ${{ inputs.dry_run }}
-        run: |
-          echo "Dry run. Nothing was committed, tagged or published."
-          echo "Every gate and the full verify ran. Dispatch again with dry_run off to release."
+          {
+            echo "\`$BRANCH\` carries the build of $VERSION. Nothing is published yet."
+            echo
+            echo "[Open the pull request]($COMPARE) and merge it with a **merge commit**. The merge publishes."
+            echo
+            echo "## The release notes"
+            echo
+            node scripts/changelog.mjs extract "$VERSION"
+          } >> "$GITHUB_STEP_SUMMARY"

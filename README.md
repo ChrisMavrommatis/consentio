@@ -188,9 +188,14 @@ what a release ships, and `build:site` writes the site into `website/`. `publish
 > tag, so it is written by the release and by nothing else. No `build:` or `site:` script can reach it.
 > CI fails any commit that wrote `dist/` and was not the release.
 
-**Releases are one dispatch.** `.github/workflows/release.yml` takes a version, checks the changelog section
-and that the version is not already tagged, builds and tests, then commits `dist/`, tags that commit and
-publishes. Notes come from **[`CHANGELOG.md`](CHANGELOG.md)**; add to its `Unreleased` section as you go.
+**A release is a pull request.** `.github/workflows/release.yml`, dispatched on `release/<version>`, checks the
+version and its changelog section, builds, tests and commits `dist/` to that branch. Merging the branch is
+what publishes: `.github/workflows/publish.yml` sees a version with no tag, checks `dist/` against the source,
+tags the merge and creates the release. Notes come from **[`CHANGELOG.md`](CHANGELOG.md)**; add to its
+`Unreleased` section as you go.
+
+**`main` only takes pull requests, and `Gate` is the one check they need.** It passes when every other job in
+`.github/workflows/ci.yml` has.
 
 **The documentation site is deployed by hand.** `.github/workflows/site.yml` builds `website/` and uploads
 it; it publishes only when dispatched with `publish` on, and only once Pages is set to the GitHub Actions
