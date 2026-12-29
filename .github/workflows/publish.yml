@@ -1,0 +1,120 @@
+name: Publish
+
+# The second half of a release. Every merge to main lands here, and only one that carries a
+# version with no tag goes past the first job: it is tagged and published.
+#
+# The tag comes last because jsDelivr serves the git tree at the tag: dist/ has to be on
+# main, and checked, before the tag exists.
+
+on:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: is this a release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.version.outputs.version }}
+      pending: ${{ steps.version.outputs.pending }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - id: version
+        run: .github/scripts/release-pending.sh
+
+  # Read-only, because it runs third-party code.
+  verify:
+    name: verify
+    needs: version
+    if: needs.version.outputs.pending == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm run build:i18n
+      - run: npm run build:gtm
+      - run: npm run build:js
+      - run: .github/scripts/dist-matches.sh
+      - run: npm test
+      - run: npm run test:plain
+
+  publish:
+    name: tag and publish
+    needs: [version, verify]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: '24'
+
+      - name: The release notes
+        run: |
+          set -euo pipefail
+          node scripts/changelog.mjs check "$VERSION"
+          node scripts/changelog.mjs extract "$VERSION" > "$RUNNER_TEMP/notes.md"
+          cat "$RUNNER_TEMP/notes.md"
+
+      # Nothing above this line is irreversible. Nothing below it is reversible.
+      - name: Tag this commit
+        run: |
+          set -euo pipefail
+          # Already there only when a run died after this step and was started again.
+          if git rev-parse -q --verify "refs/tags/$VERSION" >/dev/null; then
+            [ "$(git rev-parse "refs/tags/$VERSION^{commit}")" = "$GITHUB_SHA" ] \
+              || { echo "Tag $VERSION exists on another commit."; exit 1; }
+            echo "$VERSION is already on this commit."
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git tag -a "$VERSION" -m "Consentio $VERSION"
+          git push origin "refs/tags/$VERSION"
+
+      # The web UI cannot make a bare tag, so a release may already exist for one made that way.
+      - name: Publish the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          # Webpack moves each /*! banner into a .LICENSE.txt and leaves a pointer to it
+          # behind, so a bundle downloaded without one points at a file that is not there.
+          files=(
+            dist/consentio.js dist/consentio.min.js
+            dist/consentio-loader.js dist/consentio-loader.min.js
+            dist/consentio.min.js.LICENSE.txt dist/consentio-loader.min.js.LICENSE.txt
+            dist/consentio-tag.tpl
+            dist/i18n/en.json dist/i18n/el.json
+            dist/i18n/en.js dist/i18n/el.js
+            dist/i18n/en.gtm.js dist/i18n/el.gtm.js
+          )
+          # The title carries the v and the tag never does: a template pins consentio@0.2.0,
+          # so a tag named v0.2.0 would 404 every container that imported one.
+          if gh release view "$VERSION" >/dev/null 2>&1; then
+            gh release edit "$VERSION" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md"
+            gh release upload "$VERSION" "${files[@]}" --clobber
+          else
+            gh release create "$VERSION" --title "v$VERSION" --notes-file "$RUNNER_TEMP/notes.md" "${files[@]}"
+          fi

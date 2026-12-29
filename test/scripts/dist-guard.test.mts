@@ -86,3 +86,22 @@ test('every commit in the push is judged, not only the tip', () => {
 	assert.ok(!passed, output);
 	assert.match(output, /rebuild dist/);
 });
+
+test('a release branch passes when it is merged, and fails when it is squashed', () => {
+	const { dir, git, commit } = repository();
+	const before = commit('root', 'README.md');
+	git('switch', '-q', '-c', 'release');
+	commit('bump the version', 'package.json');
+	commit('release 0.1.0', 'dist/consentio.min.js', true);
+	git('switch', '-q', 'main');
+
+	git('merge', '-q', '--no-ff', '-m', 'Merge the release', 'release');
+	const merged = guard(dir, before, git('rev-parse', 'HEAD'));
+	assert.ok(merged.passed, merged.output);
+
+	git('reset', '-q', '--hard', before);
+	git('merge', '-q', '--squash', 'release');
+	git('commit', '-q', '-m', 'release 0.1.0');
+	const squashed = guard(dir, before, git('rev-parse', 'HEAD'));
+	assert.ok(!squashed.passed, squashed.output);
+});

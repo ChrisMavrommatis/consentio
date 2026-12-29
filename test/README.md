@@ -18,9 +18,9 @@ src/elements/…            ->  test/elements/…
 
 Four folders do not mirror `src/`, because what they cover is not in `src/`:
 
-- `test/scripts/` covers the release machinery — `scripts/changelog.mjs` and `.github/scripts/dist-guard.sh`
-  — by running each against a throwaway file or repository. Both would otherwise only ever be exercised by a
-  real release
+- `test/scripts/` covers the release machinery — `scripts/changelog.mjs` and everything in `.github/scripts/`
+  — by running each against a throwaway file or repository. They would otherwise only ever be exercised by a
+  real release. It also checks that `Gate` waits for every job in `ci.yml`
 - `test/gtm/` covers the tag manager template: that the sandboxed cookie reader still answers to
   `gtm/contract.fixture.json`, and that the template still composes from its parts
 - `test/i18n/` covers the language files: that every translation carries exactly English's keys and no blanks
