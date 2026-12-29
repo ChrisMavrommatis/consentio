@@ -8,9 +8,7 @@
 		"esModuleInterop": true,
 		"forceConsistentCasingInFileNames": true,
 		"skipLibCheck": true,
-		"strict": true,
-		// Inert since consentio-loader.ts became a module and is strict either way.
-		"alwaysStrict": false
+		"strict": true
 	},
 	"include": ["src/**/*.ts", "src/**/*.d.ts", "website/scripts/**/*.ts", "test/**/*.mts"]
 }
